@@ -1,0 +1,39 @@
+#include "stm32l476xx.h"
+
+// Hands the chip to the app, looking as close to a fresh reset as we can.
+void jump_to_image(uint32_t image)
+{
+    const uint32_t *vectors = (const uint32_t *)image;
+    uint32_t stack = vectors[0];
+    uint32_t entry = vectors[1];
+
+    // 1. Turn off everything the bootloader used.
+    __disable_irq();
+    SysTick->CTRL = 0;
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+    RCC->APB1RSTR1 |= RCC_APB1RSTR1_USART2RST;
+    RCC->APB1RSTR1 &= ~RCC_APB1RSTR1_USART2RST;
+    RCC->AHB2RSTR |= RCC_AHB2RSTR_GPIOARST;
+    RCC->AHB2RSTR &= ~RCC_AHB2RSTR_GPIOARST;
+    RCC->APB1ENR1 &= ~RCC_APB1ENR1_USART2EN;
+    RCC->AHB2ENR &= ~RCC_AHB2ENR_GPIOAEN;
+
+    // 2. Back to the 4 MHz clock the chip has after reset.
+    RCC->CFGR &= ~RCC_CFGR_SW;
+    while (RCC->CFGR & RCC_CFGR_SWS) { }
+    RCC->CR &= ~RCC_CR_HSION;
+
+    // 3. Interrupts now use the app's vector table.
+    SCB->VTOR = image;
+    __DSB();
+
+    // 4. Load the app's stack pointer and go. In assembly, because C code
+    // can't safely keep running after its stack moves.
+    __ASM volatile(
+        "msr msp, %0 \n"
+        "cpsie i     \n"
+        "isb         \n"
+        "bx %1       \n"
+        : : "r"(stack), "r"(entry));
+    __builtin_unreachable();
+}
