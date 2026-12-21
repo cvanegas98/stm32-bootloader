@@ -1,0 +1,91 @@
+"""Sends a packed image to the bootloader over the serial port.
+
+python tools/send_image.py COM5 build/app_a.img
+Then press the black reset button on the board.
+"""
+import argparse
+import struct
+import time
+import zlib
+
+import serial   # pip install pyserial
+
+HELLO, BEGIN, DATA, END, BOOT = 1, 2, 3, 4, 5
+ACK, NAK = 0x10, 0x11
+ERRORS = {1: "damaged packet", 2: "bad header or wrong slot", 3: "out of order",
+          4: "flash error", 5: "image CRC does not match", 6: "unknown command"}
+CHUNK = 256
+
+
+def build(kind, data=b""):
+    body = struct.pack("<BH", kind, len(data)) + data
+    return b"\xA5" + body + struct.pack("<I", zlib.crc32(body))
+
+
+def read_reply(port):
+    """Returns (type, data), or None if nothing good arrived in time."""
+    while True:
+        start = port.read(1)
+        if not start:
+            return None
+        if start == b"\xA5":
+            break
+    head = port.read(3)
+    if len(head) < 3:
+        return None
+    kind, length = struct.unpack("<BH", head)
+    if length > 260:
+        return None
+    rest = port.read(length + 4)
+    if len(rest) < length + 4:
+        return None
+    data, crc = rest[:length], struct.unpack("<I", rest[length:])[0]
+    return (kind, data) if crc == zlib.crc32(head + data) else None
+
+
+def command(port, kind, data=b"", timeout=0.5, tries=5):
+    """Sends one packet and waits for the ACK. Tries again if it gets lost."""
+    port.timeout = timeout
+    for _ in range(tries):
+        port.reset_input_buffer()
+        port.write(build(kind, data))
+        reply = read_reply(port)
+        if reply is None:
+            continue
+        if reply[0] == ACK:
+            return reply[1]
+        if reply[0] == NAK and reply[1] and reply[1][0] != 1:
+            raise RuntimeError("board said no: " + ERRORS.get(reply[1][0], "?"))
+    raise TimeoutError("no answer from the board")
+
+
+def send(port, packed, wait=15):
+    header, image = packed[:32], packed[32:]
+
+    print("waiting for the bootloader, press reset on the board...")
+    info = command(port, HELLO, timeout=0.1, tries=int(wait / 0.1))
+    version, slot = struct.unpack("<II", info)
+    print(f"bootloader version {version}, free slot at {slot:#010x}")
+
+    start = time.time()
+    command(port, BEGIN, header, timeout=10)    # erasing takes a while
+    for offset in range(0, len(image), CHUNK):
+        command(port, DATA, struct.pack("<I", offset) + image[offset:offset + CHUNK])
+        print(f"\r{min(offset + CHUNK, len(image))} / {len(image)} bytes", end="")
+    command(port, END, timeout=3)
+    print(f"\ndone in {time.time() - start:.1f} s")
+    try:
+        command(port, BOOT, tries=1)
+    except TimeoutError:
+        pass    # it can restart before we hear the answer, that's fine
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("port", help="for example COM5")
+    p.add_argument("image", help="file made by pack_image.py")
+    a = p.parse_args()
+    with open(a.image, "rb") as f:
+        packed = f.read()
+    with serial.Serial(a.port, 115200) as port:
+        send(port, packed)
