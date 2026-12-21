@@ -58,4 +58,4 @@ clean:
 	rm -rf build
 
 .PHONY: all test test-send flash clean
-.PRECIOUS: build/%.elf build/%.bin
+.PRECIOUS: build/app_%.elf build/%.bin
