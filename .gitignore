@@ -3,3 +3,4 @@ __pycache__/
 Learning Resources/
 CLAUDE.md
 *.pem
+secrets.h

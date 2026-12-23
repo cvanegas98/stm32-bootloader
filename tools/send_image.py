@@ -63,17 +63,21 @@ def command(port, kind, data=b"", timeout=0.5, tries=5):
     raise TimeoutError("no answer from the board")
 
 
+def pick(images, slot):
+    """Returns the header and content of the image that was built for this slot."""
+    for i in images:
+        if struct.unpack_from("<I", i, 8)[0] == slot + IMAGE_OFFSET:
+            return i[:HEADER_SIZE], i[HEADER_SIZE:]
+    raise ValueError("none of these images were built for that slot")
+
+
 def send(port, images, wait=15):
     print("waiting for the bootloader, press reset on the board...", flush=True)
     info = command(port, HELLO, timeout=0.1, tries=int(wait / 0.1))
     version, slot = struct.unpack("<II", info)
     print(f"bootloader version {version}, free slot at {slot:#010x}", flush=True)
 
-    # The load address in the header says which slot an image was built for.
-    fits = [i for i in images if struct.unpack_from("<I", i, 8)[0] == slot + IMAGE_OFFSET]
-    if not fits:
-        raise ValueError("none of these images were built for that slot")
-    header, image = fits[0][:HEADER_SIZE], fits[0][HEADER_SIZE:]
+    header, image = pick(images, slot)
 
     start = time.time()
     command(port, BEGIN, header, timeout=10)    # signature check and erase

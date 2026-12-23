@@ -46,6 +46,8 @@ TESTS     = tests/fake_flash.c tests/test_key.c
 TESTFLAGS = -std=c11 -O2 -g -Wall -Wextra -Icommon -Itests -isystem vendor
 
 test: | build
+	@for f in packet.c packet.h crc32.c crc32.h; do \
+	    cmp common/$$f esp32/bridge/$$f || exit 1; done
 	$(HOSTCC) $(TESTFLAGS) $(COMMON) $(TESTS) tests/test_common.c -o build/test_common
 	./build/test_common
 
