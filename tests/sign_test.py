@@ -1,5 +1,6 @@
 """Tries to get apps past the signature check on the real board. All must be refused.
-Needs the normal bootloader, and apps built with your key.
+Needs the normal bootloader with one of your apps already running, and apps built
+with your key.
 
 python tests/sign_test.py COM8 build/app_a.img build/app_b.img
 
@@ -16,7 +17,7 @@ import serial
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
-from pack_image import HEADER_SIZE, IMAGE_OFFSET, pack
+from pack_image import HEADER_SIZE, IMAGE_OFFSET, load_key, pack
 from send_image import BEGIN, CHUNK, DATA, END, HELLO, command
 
 SIGNATURE = slice(80, 144)      # where it is in the header
@@ -62,6 +63,7 @@ def run(port, files):
     unsigned[SIGNATURE] = bytes(64)
     newer = bytearray(header)
     newer[4] ^= 1                           # different version number
+    old = pack(image, 0, name, load_key())[:HEADER_SIZE]     # really signed, version 0
     changed = bytearray(image)
     changed[100] ^= 1
 
@@ -69,6 +71,7 @@ def run(port, files):
     tests = [("signed with another key", other, image, key),
              ("no signature", fix_crc(bytes(unsigned)), image, key),
              ("version number changed", fix_crc(bytes(newer)), image, key),
+             ("signed, but an old version", old, image, "older than the app on the board"),
              ("one bit of the app changed", header, bytes(changed), content)]
     failed = 0
     for what, h, i, expected in tests:

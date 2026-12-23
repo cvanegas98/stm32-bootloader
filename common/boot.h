@@ -24,6 +24,7 @@ int boot_write(struct boot_state s);        // returns 0 if it worked
 uint32_t boot_choose(void);
 
 uint32_t boot_free_slot(void);      // where an update may go, never the good slot
+uint32_t boot_min_version(void);    // updates older than this are refused
 int boot_new_image(uint32_t slot);  // a complete new image is in this slot
 int boot_cancel_trial(void);        // the free slot is about to be erased
 int boot_confirm(uint32_t slot);    // called by the app: I work

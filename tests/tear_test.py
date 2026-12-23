@@ -47,10 +47,11 @@ def run(port, last, step):
     image = random.Random(1).randbytes(512)
     key = load_key()
 
-    # Start with a working app in slot A, so every new image goes to slot B.
+    # Start with a working app in slot A, so every new image goes to slot B. The
+    # version numbers only go up, because older ones are refused.
     slot = struct.unpack("<II", command(port, HELLO))[1]
     if slot == APP_A - 0x800:
-        if normal_update(port, pack(image, 1, "a", key)) != APP_A:
+        if normal_update(port, pack(image, 8000, "a", key)) != APP_A:
             print("FAIL: could not put an app in slot A")
             return False
         command(port, CONFIRM)
@@ -78,7 +79,7 @@ def run(port, last, step):
               flush=True)
 
     # After all that damage, a normal update has to work.
-    recovered = normal_update(port, pack(image, 1, "b", key)) == APP_B
+    recovered = normal_update(port, pack(image, 10000, "b", key)) == APP_B
 
     print()
     print(", ".join(f"{name}: {n}" for name, n in counts.items()))

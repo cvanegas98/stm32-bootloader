@@ -17,7 +17,8 @@ HELLO, BEGIN, DATA, END, BOOT = 1, 2, 3, 4, 5
 ACK, NAK = 0x10, 0x11
 ERRORS = {1: "damaged packet", 2: "bad header or wrong slot", 3: "out of order",
           4: "flash error", 5: "image does not match its header", 6: "unknown command",
-          7: "not signed with the right key"}
+          7: "not signed with the right key",
+          8: "older than the app on the board"}
 CHUNK = 256
 
 

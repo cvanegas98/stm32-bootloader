@@ -19,6 +19,7 @@ static int checks, fails;
 static struct update up;
 static uint8_t image[5001];     // odd size on purpose
 static uint32_t image_size = sizeof(image);
+static uint32_t version = 7;
 
 // Signs a header. The private key is 32 bytes with this value, and only 1
 // matches the public key in test_key.c.
@@ -35,7 +36,7 @@ static void sign(struct image_header *h, uint8_t key_byte)
 
 static struct image_header make_header(uint32_t size)
 {
-    struct image_header h = { IMAGE_MAGIC, 7, up.slot + IMAGE_OFFSET, size, {0}, {0}, 0 };
+    struct image_header h = { IMAGE_MAGIC, version, up.slot + IMAGE_OFFSET, size, {0}, {0}, 0 };
     crypto_sha512(h.hash, image, image_size);
     sign(&h, 1);
     return h;
@@ -284,6 +285,42 @@ static void test_rollback(void)
     CHECK(reset() == 0);
 }
 
+// An old app with a real signature. It may have a problem that was fixed since.
+static void test_old_versions(void)
+{
+    start_with_good_a();                    // version 7
+    int ops = fake_flash_ops();
+    version = 6;
+    CHECK(full_update() == ERR_OLD);
+    CHECK(fake_flash_ops() == ops);         // nothing was erased
+    version = 7;
+    CHECK(full_update() == 0);              // the same version is fine
+
+    // Version 8 never confirms, so 7 comes back and still counts.
+    version = 8;
+    CHECK(full_update() == 0);
+    for (int i = 0; i < MAX_TRIES; i++)
+        CHECK(reset() == SLOT_B);
+    CHECK(reset() == SLOT_A);
+    version = 7;
+    CHECK(full_update() == 0);
+
+    // This time 8 confirms, and 7 is too old from then on.
+    version = 8;
+    CHECK(full_update() == 0);
+    CHECK(reset() == SLOT_B);
+    CHECK(boot_confirm(SLOT_B) == 0);
+    CHECK(reset() == SLOT_B);
+    version = 7;
+    CHECK(full_update() == ERR_OLD);
+    CHECK(reset() == SLOT_B);               // 8 still runs
+
+    // If the good app gets damaged, the board can still be rescued.
+    flash_erase_page(SLOT_B);
+    CHECK(full_update() == 0);
+    CHECK(reset() == SLOT_A);
+}
+
 // B confirms itself on its last try, but that write was cut short and goes bad
 // later. By then an update has erased A, so B has to be trusted some other way.
 static void test_weak_confirm(void)
@@ -367,6 +404,7 @@ int main(void)
     test_bad_updates();
     test_signatures();
     test_rollback();
+    test_old_versions();
     test_weak_confirm();
     test_power_cuts(0);
     test_power_cuts(1);

@@ -152,6 +152,22 @@ uint32_t boot_free_slot(void)
     return s.good == A ? SLOT_B : SLOT_A;
 }
 
+// The version of the good app. A new app only raises this once it has confirmed
+// itself, so rolling back from a bad update still works.
+uint32_t boot_min_version(void)
+{
+    struct boot_state s;
+    struct image_header h;
+
+    if (!boot_read(&s) || s.good == NONE)
+        return 0;               // no good app yet, so anything is fine
+    flash_read_failed();        // clear any old error
+    memcpy(&h, flash_ptr(slot_addr(s.good)), sizeof(h));
+    if (flash_read_failed() || !header_ok(&h, slot_addr(s.good)))
+        return 0;
+    return h.version;
+}
+
 int boot_new_image(uint32_t slot)
 {
     struct boot_state s;

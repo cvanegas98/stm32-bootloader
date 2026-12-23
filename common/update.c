@@ -40,6 +40,8 @@ static int do_begin(struct update *u)
         return ERR_HEADER;
     if (!signature_ok(&h))              // refused before anything is erased
         return ERR_SIGNATURE;
+    if (h.version < boot_min_version())
+        return ERR_OLD;
 
     u->active = 0;
     u->done = 0;
