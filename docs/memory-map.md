@@ -15,6 +15,18 @@ it, at slot + `0x800`, so the header can be erased and written on its own.
 The header is erased first and written last. If power fails anywhere in
 between, there is no valid header and the bootloader won't run the slot.
 
+The header is 148 bytes. `tools/pack_image.py` makes it on the PC.
+
+| Offset | Size | What |
+|---|---|---|
+| 0 | 4 | Fixed marker, `BOOT` |
+| 4 | 4 | Version |
+| 8 | 4 | Address the image was built for |
+| 12 | 4 | Image size |
+| 16 | 64 | SHA-512 of the image |
+| 80 | 64 | Ed25519 signature of bytes 0 to 79 |
+| 144 | 4 | CRC-32 of bytes 0 to 143 |
+
 ## Boot records
 
 Two pages of 16-byte records, 128 per page. Each has a number that goes up by one, the

@@ -1,10 +1,11 @@
 # STM32 bootloader
 
 A bootloader for the Nucleo-L476RG, written from scratch in C with no HAL. It
-receives a new app over UART, checks it with a CRC-32, and starts it.
+receives a new app over UART and only starts it if it was signed with my private key.
 
 **Status:** updates over UART work on a real Nucleo-L476RG, and it recovers from
-interrupted updates and rolls back from an app that freezes.
+interrupted updates and rolls back from an app that freezes. It refuses apps
+that aren't signed with my key.
 
 ## Folders
 
@@ -12,7 +13,7 @@ interrupted updates and rolls back from an app that freezes.
 - `target/` startup code, linker script, UART and flash drivers
 - `bootloader/` main loop and the jump to the app
 - `app/` test app that blinks the LED and prints its version
-- `tools/` Python scripts to pack an app and send it
+- `tools/` Python scripts to make a key, sign an app and send it
 - `tests/` PC tests with a fake flash
 - `docs/` [memory map](docs/memory-map.md)
 
@@ -31,14 +32,36 @@ This is saved as small records in flash. A new one is added for each change, and
 newest one with a correct CRC counts. If the newest gets damaged, the one before it
 is still there.
 
+## Signed apps
+
+The PC signs each app with a private key, and the bootloader checks it with the matching
+public key. The public key can't be used to sign, so it's fine that it's in this repo.
+
+- The header holds the app's version, address, size and SHA-512 hash, and an Ed25519
+  signature over all of that. Changing the app changes its hash, so the signature covers
+  the app too.
+- The signature is checked before an update erases anything. The hash is checked once the
+  app has arrived. Both are checked again every time before an app is started.
+- The signature code is [Monocypher](https://monocypher.org), not mine. It adds about 11 KB.
+
+What this doesn't stop:
+
+- Someone with a debugger can replace the bootloader itself. The chip's read and write
+  protection is not turned on.
+- An old app that was signed is still accepted, even if a newer one fixed a problem.
+
 ## Setup on Windows
 
 Needs `arm-none-eabi-gcc`, `gcc`, `make` and Python on the PATH. Run everything from Git Bash.
 
 ```
 winget install ezwinports.make
-pip install pyserial
+pip install pyserial cryptography
+python tools/make_key.py
 ```
+
+`make_key.py` saves your private key as `stm32-signing-key.pem` in your home folder and
+writes `bootloader/public_key.c`. After making a new key, run `make flash` again.
 
 ## Use
 
@@ -57,15 +80,34 @@ gets stuck after a second, to test the rollback.
 - `make test` includes a power cut during every flash operation from the start of an
   update until the new app is confirmed. There is always an app to run afterwards. It
   also covers a cut write that reads back fine at first and goes bad later.
+- It also changes every bit of a signed header, one at a time, and tries another key.
 - `make test-send` runs the real `send_image.py` against a pretend board, on a clean
   line and on one that damages bytes (Linux only, runs on GitHub).
+- `tests/sign_test.py` tries to send the real board apps that are signed with another key, not
+  signed, or changed after signing. All of them must be refused.
 - `tests/tear_test.py` runs on the real board. It resets the chip in the middle of
   writing a boot record, to check that the right app is still picked. It needs its own
   build: `make -f tests/tear.mk flash-tear`. Run `make flash` afterwards to get the normal bootloader back.
 
 ## Results on the board
 
-All on a Nucleo-L476RG, Dec 22, 2026.
+All on a Nucleo-L476RG, Dec 22 and 23, 2026.
+
+### Signed updates
+
+| Test | Result |
+|---|---|
+| App signed with my key | Started and confirmed itself |
+| App signed with another key | Refused before anything was erased |
+| App with no signature | Refused before anything was erased |
+| Version number changed after signing | Refused before anything was erased |
+| One bit of the app changed after signing | Refused once it had arrived |
+| After those four tries | Old app still started |
+| App signed with another key, written straight into flash with the ST-LINK | Not started |
+| Same app signed with my key, written the same way | Started |
+| 200,000 byte signed app over UART | 29.1 s |
+
+The bootloader is 13.6 KB with the signature check.
 
 ### Two slots with rollback
 
