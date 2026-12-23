@@ -3,17 +3,33 @@
 A bootloader for the Nucleo-L476RG, written from scratch in C with no HAL. It
 receives a new app over UART, checks it with a CRC-32, and starts it.
 
-**Status:** updates over UART work on a real Nucleo-L476RG, and it recovers from interrupted updates. One slot so far.
+**Status:** updates over UART work on a real Nucleo-L476RG, and it recovers from
+interrupted updates and rolls back from an app that freezes.
 
 ## Folders
 
-- `common/` CRC, packets, image header and update steps. Runs on the board and on a PC
+- `common/` CRC, packets, image header, update steps and boot records. Runs on the board and on a PC
 - `target/` startup code, linker script, UART and flash drivers
 - `bootloader/` main loop and the jump to the app
 - `app/` test app that blinks the LED and prints its version
 - `tools/` Python scripts to pack an app and send it
 - `tests/` PC tests with a fake flash
 - `docs/` [memory map](docs/memory-map.md)
+
+## How it picks an app
+
+There are two slots, A and B. One holds the good app, the other is free. An update
+always goes to the free slot, so the good app is never touched.
+
+1. A new app starts **on trial**. The bootloader saves the try, turns on the watchdog
+   and starts it.
+2. If the app runs for 3 seconds, it **confirms** itself and becomes the good app.
+3. If it freezes, the watchdog resets the chip. After 3 tries without a confirm, the
+   bootloader **rolls back** to the good app.
+
+This is saved as small records in flash. A new one is added for each change, and the
+newest one with a correct CRC counts. If the newest gets damaged, the one before it
+is still there.
 
 ## Setup on Windows
 
@@ -30,24 +46,49 @@ pip install pyserial
 make test                  # PC tests
 make PYTHON=python         # build the bootloader and app
 make flash                 # bootloader onto the board, needs STM32CubeProgrammer
-python tools/send_image.py COM5 build/app_a.img    # then press reset
+python tools/send_image.py COM5 build/app_a.img build/app_b.img    # then press reset
 ```
 
-`make VERSION=2 -B PYTHON=python` builds the app as version 2.
+`make -B VERSION=2` builds the app as version 2. Adding `FREEZE=1` makes an app that
+gets stuck after a second, to test the rollback.
 
 ## Tests
 
-- `make test` includes a power cut during every flash operation of an update. A
-  partial image never passes the check, and sending it again always works.
+- `make test` includes a power cut during every flash operation from the start of an
+  update until the new app is confirmed. There is always an app to run afterwards. It
+  also covers a cut write that reads back fine at first and goes bad later.
 - `make test-send` runs the real `send_image.py` against a pretend board, on a clean
   line and on one that damages bytes (Linux only, runs on GitHub).
 - `tests/tear_test.py` runs on the real board. It resets the chip in the middle of
-  writing the header, to check that half-written flash is refused. It needs its own
+  writing a boot record, to check that the right app is still picked. It needs its own
   build: `make -f tests/tear.mk flash-tear`. Run `make flash` afterwards to get the normal bootloader back.
 
 ## Results on the board
 
-Nucleo-L476RG, Dec 22, 2026. Bootloader size: 1980 bytes.
+All on a Nucleo-L476RG, Dec 22, 2026.
+
+### Two slots with rollback
+
+| Test | Result |
+|---|---|
+| Good update, slot A to slot B | New app ran on trial, then confirmed itself |
+| Update to an app that freezes after 1 second | Went back to the old app on its own |
+| USB unplugged at 102,656 of 200,000 bytes (real power cut) | Old app started on its own |
+| Reset in the middle of writing a boot record, 61 different times | Right app picked every time, and a normal update worked afterwards |
+
+The 61 resets, 0 to 60 us into the write:
+
+| Record afterwards | Count | Bootloader picked |
+|---|---|---|
+| Still empty | 17 | Old app |
+| Half-written | 26 | Old app |
+| Reads back complete | 18 | New app |
+
+1 of the 26 half-written records raised an ECC error and an NMI. The CRC check catches
+the other 25. These were resets, not power cuts. Not tested on the board: a cut
+write that reads back fine and goes bad later. Only the PC tests cover that.
+
+### First version, one slot
 
 | Test | Result |
 |---|---|
@@ -71,4 +112,4 @@ These 41 were resets, not power cuts.
 
 ## Next
 
-Slot B with rollback and a watchdog.
+Logic analyzer capture of an update, then updates over Wi-Fi from an ESP32.
