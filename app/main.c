@@ -28,7 +28,9 @@ void SysTick_Handler(void)
 
 static void print(const char *s)
 {
-    uart_send((const uint8_t *)s, strlen(s));
+    // To the PC, and to the ESP32 so it can tell if an update worked.
+    uart_send(UART_PC, (const uint8_t *)s, strlen(s));
+    uart_send(UART_ESP32, (const uint8_t *)s, strlen(s));
 }
 
 int main(void)

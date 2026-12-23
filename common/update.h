@@ -5,7 +5,7 @@
 #include "image.h"
 #include "packet.h"
 
-#define BOOTLOADER_VERSION 3
+#define BOOTLOADER_VERSION 4
 
 // Commands from the PC
 enum { CMD_HELLO = 1, CMD_BEGIN, CMD_DATA, CMD_END, CMD_BOOT };
