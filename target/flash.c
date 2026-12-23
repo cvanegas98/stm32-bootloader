@@ -59,7 +59,7 @@ int flash_erase_page(uint32_t addr)
 {
     uint32_t page = (addr - FLASH_START) / PAGE_SIZE;   // 0 to 511
 
-    if (addr < SLOT_A || addr >= FLASH_START + FLASH_BYTES)
+    if (addr < RECORDS || addr >= FLASH_START + FLASH_BYTES)
         return -1;                          // never erase the bootloader
 
     begin();
@@ -76,7 +76,7 @@ int flash_write8(uint32_t addr, const uint8_t data[8])
     uint32_t low  = data[0] | data[1] << 8 | data[2] << 16 | (uint32_t)data[3] << 24;
     uint32_t high = data[4] | data[5] << 8 | data[6] << 16 | (uint32_t)data[7] << 24;
 
-    if (addr < SLOT_A || addr >= FLASH_START + FLASH_BYTES || addr % 8 != 0)
+    if (addr < RECORDS || addr >= FLASH_START + FLASH_BYTES || addr % 8 != 0)
         return -1;
 
     begin();

@@ -1,6 +1,7 @@
 // Pretend board for testing send_image.py without hardware (Linux only).
 // Makes a fake serial port, prints its name, and runs the real update code.
 // Give it a number N to damage one byte out of every N it sends or receives.
+// Add "b" to act like slot A already has a working app, so slot B is free.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <poll.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <termios.h>
 #include <unistd.h>
+#include "boot.h"
 #include "fake_flash.h"
 #include "image.h"
 #include "memmap.h"
@@ -31,7 +33,9 @@ int main(int argc, char **argv)
     fflush(stdout);
 
     fake_flash_reset();
-    update_init(&up, SLOT_A);
+    if (argc > 2)
+        boot_confirm(SLOT_A);
+    update_init(&up, boot_free_slot());
     while (!up.reboot) {
         struct pollfd p = { fd, POLLIN, 0 };
         if (poll(&p, 1, 50) == 0) {     // quiet line, same as bootloader/main.c
@@ -53,7 +57,10 @@ int main(int argc, char **argv)
     usleep(200000);     // let the PC read the last answer
 
     struct image_header h;
-    __builtin_memcpy(&h, flash_ptr(SLOT_A), sizeof(h));
-    printf("%s %u %08x\n", image_ok(SLOT_A) ? "valid" : "invalid", h.size, h.image_crc);
+    uint32_t slot = boot_choose();      // what would start after the reset
+    if (slot == 0)
+        return 1;
+    __builtin_memcpy(&h, flash_ptr(slot), sizeof(h));
+    printf("starts %s %u %08x\n", slot == SLOT_A ? "a" : "b", h.size, h.image_crc);
     return 0;
 }

@@ -1,5 +1,6 @@
 #include <string.h>
 #include "update.h"
+#include "boot.h"
 #include "crc32.h"
 #include "flash.h"
 #include "memmap.h"
@@ -40,6 +41,9 @@ static int do_begin(struct update *u)
         return ERR_HEADER;
 
     u->active = 0;
+    u->done = 0;
+    if (boot_cancel_trial() != 0)       // stop trusting this slot first
+        return ERR_FLASH;
     // The header page goes first, so the old image stops being valid
     // before any of it is erased.
     uint32_t end = u->slot + IMAGE_OFFSET + h.size;
@@ -82,7 +86,7 @@ static int do_data(struct update *u)
 static int do_end(struct update *u)
 {
     if (!u->active)
-        return image_ok(u->slot) ? 0 : ERR_ORDER;   // repeated END is fine
+        return u->done ? 0 : ERR_ORDER;     // repeated END is fine
     if (u->next != u->header.size)
         return ERR_ORDER;
 
@@ -91,9 +95,15 @@ static int do_end(struct update *u)
         return ERR_CRC;
 
     // Header goes last. This is the moment the new image becomes valid.
+    // It only gets started after the record behind it is written too.
     if (write_and_check(u->slot, (const uint8_t *)&u->header, sizeof(u->header)) != 0)
         return ERR_FLASH;
-    return image_ok(u->slot) ? 0 : ERR_CRC;
+    if (!image_ok(u->slot))
+        return ERR_CRC;
+    if (boot_new_image(u->slot) != 0)
+        return ERR_FLASH;
+    u->done = 1;
+    return 0;
 }
 
 uint32_t update_byte(struct update *u, uint8_t byte, uint8_t reply[PACKET_MAX_SIZE])

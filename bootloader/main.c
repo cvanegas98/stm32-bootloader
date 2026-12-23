@@ -1,6 +1,5 @@
 #include "stm32l476xx.h"
-#include "flash.h"
-#include "image.h"
+#include "boot.h"
 #include "memmap.h"
 #include "uart.h"
 #include "update.h"
@@ -33,7 +32,7 @@ int main(void)
     clock_init();
     uart_init();
     timer_init();
-    update_init(&up, SLOT_A);
+    update_init(&up, boot_free_slot());
 
     while (1) {
         if (uart_receive(&byte)) {
@@ -50,9 +49,13 @@ int main(void)
             if (++quiet > PACKET_GAP_MS)
                 up.reader.count = 0;
 
-            // No PC around: start the app. If it's bad, stay in update mode.
-            if (!up.hello && ++waited == HELLO_WAIT_MS && image_ok(SLOT_A))
-                jump_to_image(SLOT_A + IMAGE_OFFSET);
+            // No PC around: start an app. If there is none to trust, stay in
+            // update mode.
+            if (!up.hello && ++waited == HELLO_WAIT_MS) {
+                uint32_t slot = boot_choose();
+                if (slot != 0)
+                    jump_to_image(slot + IMAGE_OFFSET);
+            }
         }
     }
 }

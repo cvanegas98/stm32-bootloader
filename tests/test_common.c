@@ -1,6 +1,7 @@
 // PC tests for everything in common/. Run with: make test
 #include <stdio.h>
 #include <string.h>
+#include "boot.h"
 #include "crc32.h"
 #include "fake_flash.h"
 #include "image.h"
@@ -15,11 +16,12 @@ static int checks, fails;
 
 static struct update up;
 static uint8_t image[5001];     // odd size on purpose
+static uint32_t image_size = sizeof(image);
 
 static struct image_header make_header(uint32_t size)
 {
-    struct image_header h = { IMAGE_MAGIC, 7, SLOT_A + IMAGE_OFFSET, size, 0, {0, 0}, 0 };
-    h.image_crc = crc32(0, image, sizeof(image));
+    struct image_header h = { IMAGE_MAGIC, 7, up.slot + IMAGE_OFFSET, size, 0, {0, 0}, 0 };
+    h.image_crc = crc32(0, image, image_size);
     h.header_crc = crc32(0, (uint8_t *)&h, sizeof(h) - 4);
     return h;
 }
@@ -48,11 +50,11 @@ static int send_data(uint32_t offset, uint32_t len)
 // A whole update. Returns 0 or the first error.
 static int full_update(void)
 {
-    struct image_header h = make_header(sizeof(image));
+    struct image_header h = make_header(image_size);
     int err = cmd(CMD_BEGIN, &h, sizeof(h));
 
-    for (uint32_t at = 0; at < sizeof(image) && err == 0; at += 256) {
-        uint32_t left = sizeof(image) - at;
+    for (uint32_t at = 0; at < image_size && err == 0; at += 256) {
+        uint32_t left = image_size - at;
         err = send_data(at, left < 256 ? left : 256);
     }
     return err ? err : cmd(CMD_END, 0, 0);
@@ -152,28 +154,139 @@ static void test_bad_updates(void)
     CHECK(!image_ok(SLOT_A));
 }
 
-// Cut the power during every single flash operation of an update.
-static void test_power_cuts(void)
+// The chip restarts. Returns the slot it would start.
+static uint32_t reset(void)
+{
+    fake_flash_power_on();
+    update_init(&up, boot_free_slot());
+    return boot_choose();
+}
+
+// Get to a normal state: a confirmed app in slot A, slot B free.
+static void start_with_good_a(void)
 {
     start();
     full_update();
-    int before = fake_flash_ops();
+    reset();
+    boot_confirm(SLOT_A);
+    reset();
+}
+
+static void test_rollback(void)
+{
+    start();
+    CHECK(reset() == 0);                    // nothing to run
+    CHECK(full_update() == 0);
+    CHECK(reset() == SLOT_A);               // on trial
+    CHECK(boot_free_slot() == SLOT_A);
+    CHECK(boot_confirm(SLOT_A) == 0);
+    for (int i = 0; i < 10; i++)
+        CHECK(reset() == SLOT_A);           // no limit once it's confirmed
+    CHECK(boot_free_slot() == SLOT_B);
+
+    // A new app in B that never confirms gets 3 tries, then back to A.
+    CHECK(full_update() == 0);
+    for (int i = 0; i < MAX_TRIES; i++)
+        CHECK(reset() == SLOT_B);
+    for (int i = 0; i < 10; i++)
+        CHECK(reset() == SLOT_A);
+    CHECK(boot_free_slot() == SLOT_B);      // the bad one gets replaced
+
+    // One that confirms on its last try stays, and A becomes free.
+    CHECK(full_update() == 0);
+    for (int i = 0; i < MAX_TRIES; i++)
+        CHECK(reset() == SLOT_B);
+    CHECK(boot_confirm(SLOT_B) == 0);
+    CHECK(reset() == SLOT_B);
+    CHECK(boot_free_slot() == SLOT_A);
+
+    // Starting an update takes back the trust in a trial app.
+    CHECK(full_update() == 0);
+    CHECK(reset() == SLOT_A);
+    struct image_header h = make_header(sizeof(image));
+    CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == 0);
+    CHECK(reset() == SLOT_B);
+
+    // A complete image with no records gets a trial (written by ST-LINK).
+    start();
     full_update();
-    int total = fake_flash_ops() - before;
+    flash_erase_page(RECORDS);
+    flash_erase_page(RECORDS + PAGE_SIZE);
+    for (int i = 0; i < MAX_TRIES; i++)
+        CHECK(reset() == SLOT_A);
+    CHECK(reset() == 0);
+}
 
-    for (int n = 0; n < total; n++) {
-        start();
-        CHECK(full_update() == 0);
-        fake_flash_cut_after(n);
-        CHECK(full_update() != 0);
+// B confirms itself on its last try, but that write was cut short and goes bad
+// later. By then an update has erased A, so B has to be trusted some other way.
+static void test_weak_confirm(void)
+{
+    start_with_good_a();
+    CHECK(full_update() == 0);
+    for (int i = 0; i < MAX_TRIES; i++)
+        CHECK(reset() == SLOT_B);
+    fake_flash_cut_weak(1);                 // second half of the record
+    boot_confirm(SLOT_B);
+    CHECK(reset() == SLOT_B);
 
-        fake_flash_power_on();
-        update_init(&up, SLOT_A);       // the bootloader restarts
-        CHECK(!image_ok(SLOT_A));       // never run a partial image
-        CHECK(full_update() == 0);      // and a new update still works
-        CHECK(image_ok(SLOT_A));
+    struct image_header h = make_header(sizeof(image));
+    CHECK(h.load_addr == SLOT_A + IMAGE_OFFSET);
+    CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == 0);
+    fake_flash_decay();
+    for (int i = 0; i < 5; i++)
+        CHECK(reset() == SLOT_B);
+}
+
+// One update from A to B, then a restart. Stops where the power is cut.
+// Returns 1 if the app in B got to confirm itself.
+static int update_and_confirm(void)
+{
+    if (full_update() != 0)
+        return 0;
+    update_init(&up, boot_free_slot());
+    return boot_choose() == SLOT_B && boot_confirm(SLOT_B) == 0;
+}
+
+// Cut the power during every flash operation, from the first erase until the
+// new app is confirmed. "used" is how many records are already in the flash, so
+// that changing to the other record page gets cut too.
+static void test_power_cuts(int weak)
+{
+    int cuts = 0;
+
+    image_size = 601;
+    for (int used = 0; used < 260; used++) {
+        if (used % 128 > 2 && used % 128 < 118)
+            continue;               // nowhere near the end of a page
+        start_with_good_a();
+        for (int i = 0; i < used; i++)
+            boot_cancel_trial();
+        fake_flash_save();
+        for (int n = 0; ; n++) {
+            fake_flash_restore();
+            update_init(&up, boot_free_slot());
+            if (weak)
+                fake_flash_cut_weak(n);
+            else
+                fake_flash_cut_after(n);
+            if (update_and_confirm())
+                break;              // n is past the last operation
+            cuts++;
+
+            uint32_t slot = reset();
+            CHECK(slot != 0 && image_ok(slot));     // always something to run
+            fake_flash_decay();
+            // The app never confirms from here on. Slot A must still be there,
+            // unless B had already been confirmed.
+            for (int i = 0; i < 5; i++) {
+                slot = reset();
+                CHECK(slot != 0 && image_ok(slot));
+            }
+            CHECK(full_update() == 0);              // and updates still work
+            CHECK(reset() == up.slot);
+        }
     }
-    printf("power cut at %d different points\n", total);
+    printf("%d power cuts%s\n", cuts, weak ? ", with the cut write going bad later" : "");
 }
 
 int main(void)
@@ -185,7 +298,10 @@ int main(void)
     test_packets();
     test_good_update();
     test_bad_updates();
-    test_power_cuts();
+    test_rollback();
+    test_weak_confirm();
+    test_power_cuts(0);
+    test_power_cuts(1);
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

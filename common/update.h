@@ -5,7 +5,7 @@
 #include "image.h"
 #include "packet.h"
 
-#define BOOTLOADER_VERSION 1
+#define BOOTLOADER_VERSION 2
 
 // Commands from the PC
 enum { CMD_HELLO = 1, CMD_BEGIN, CMD_DATA, CMD_END, CMD_BOOT };
@@ -23,6 +23,7 @@ struct update {
     uint32_t slot;          // slot being written
     uint32_t next;          // next image byte we expect
     int active;             // BEGIN was accepted
+    int done;               // END was accepted
     int hello;              // the PC has said hello
     int reboot;             // the PC asked for a restart
 };

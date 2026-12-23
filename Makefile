@@ -1,7 +1,9 @@
 # make            build the bootloader and the app for both slots
 # make test       run the PC tests
 # make flash      put the bootloader on the board (needs STM32CubeProgrammer)
+# make -B VERSION=3 FREEZE=1    an app that gets stuck, to test the rollback
 VERSION ?= 1
+FREEZE  ?= 0
 
 ARM     = arm-none-eabi-
 HOSTCC  = gcc
@@ -14,7 +16,7 @@ LDFLAGS = -nostartfiles --specs=nano.specs -Wl,--gc-sections -T target/stm32l476
 COMMON  = $(wildcard common/*.c)
 HEADERS = $(wildcard common/*.h target/*.h tests/*.h)
 BOOT    = $(wildcard bootloader/*.c) $(COMMON) target/startup.c target/uart.c target/flash.c
-APP     = app/main.c target/startup.c target/uart.c
+APP     = app/main.c $(COMMON) target/startup.c target/uart.c target/flash.c
 
 all: build/bootloader.bin build/app_a.img build/app_b.img
 
@@ -30,7 +32,7 @@ build/bootloader.elf: $(BOOT) $(HEADERS) target/stm32l476.ld Makefile | build
 build/app_a.elf: START = 0x08010800
 build/app_b.elf: START = 0x08090800
 build/app_%.elf: $(APP) $(HEADERS) target/stm32l476.ld Makefile | build
-	$(ARM)gcc $(CFLAGS) -DAPP_VERSION='"$(VERSION)"' $(APP) $(LDFLAGS) -o $@ \
+	$(ARM)gcc $(CFLAGS) -DAPP_VERSION='"$(VERSION)"' -DFREEZE=$(FREEZE) $(APP) $(LDFLAGS) -o $@ \
 	    -Wl,--defsym=START=$(START),--defsym=LENGTH_MAX=0x6F800
 	$(ARM)size $@
 
@@ -41,13 +43,13 @@ build/app_%.img: build/app_%.bin tools/pack_image.py
 	$(PYTHON) tools/pack_image.py $< $@ --version $(VERSION) --slot $*
 
 test: | build
-	$(HOSTCC) -std=c11 -g -Wall -Wextra -Icommon -Itests $(COMMON) \
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Icommon -Itests $(COMMON) \
 	    tests/fake_flash.c tests/test_common.c -o build/test_common
 	./build/test_common
 
 # Linux only, it needs a fake serial port. GitHub runs it.
 test-send: | build
-	$(HOSTCC) -std=c11 -g -Wall -Wextra -Icommon -Itests $(COMMON) \
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Icommon -Itests $(COMMON) \
 	    tests/fake_flash.c tests/sim_board.c -o build/sim_board
 	$(PYTHON) tests/test_send.py
 

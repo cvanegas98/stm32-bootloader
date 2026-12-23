@@ -18,16 +18,25 @@ void jump_to_image(uint32_t image)
     RCC->APB1ENR1 &= ~RCC_APB1ENR1_USART2EN;
     RCC->AHB2ENR &= ~RCC_AHB2ENR_GPIOAEN;
 
-    // 2. Back to the 4 MHz clock the chip has after reset.
+    // 2. Start the watchdog. The app has to reset it at least every 4 seconds,
+    // or the chip restarts. Only a reset can turn it off again.
+    IWDG->KR = 0xCCCC;                  // start
+    IWDG->KR = 0x5555;                  // unlock the settings
+    IWDG->PR = 4;                       // 32 kHz / 64 = 500 counts per second
+    IWDG->RLR = 2000;
+    while (IWDG->SR) { }
+    IWDG->KR = 0xAAAA;                  // begin a full 4 seconds
+
+    // 3. Back to the 4 MHz clock the chip has after reset.
     RCC->CFGR &= ~RCC_CFGR_SW;
     while (RCC->CFGR & RCC_CFGR_SWS) { }
     RCC->CR &= ~RCC_CR_HSION;
 
-    // 3. Interrupts now use the app's vector table.
+    // 4. Interrupts now use the app's vector table.
     SCB->VTOR = image;
     __DSB();
 
-    // 4. Load the app's stack pointer and go. In assembly, because C code
+    // 5. Load the app's stack pointer and go. In assembly, because C code
     // can't safely keep running after its stack moves.
     __ASM volatile(
         "msr msp, %0 \n"

@@ -1,6 +1,7 @@
-"""Sends a packed image to the bootloader over the serial port.
+"""Sends a new app to the bootloader over the serial port.
 
-python tools/send_image.py COM5 build/app_a.img
+python tools/send_image.py COM5 build/app_a.img build/app_b.img
+The bootloader says which slot is free, and the image built for that slot is sent.
 Then press the black reset button on the board.
 """
 import argparse
@@ -15,6 +16,7 @@ ACK, NAK = 0x10, 0x11
 ERRORS = {1: "damaged packet", 2: "bad header or wrong slot", 3: "out of order",
           4: "flash error", 5: "image CRC does not match", 6: "unknown command"}
 CHUNK = 256
+IMAGE_OFFSET = 0x800
 
 
 def build(kind, data=b""):
@@ -59,13 +61,17 @@ def command(port, kind, data=b"", timeout=0.5, tries=5):
     raise TimeoutError("no answer from the board")
 
 
-def send(port, packed, wait=15):
-    header, image = packed[:32], packed[32:]
-
+def send(port, images, wait=15):
     print("waiting for the bootloader, press reset on the board...", flush=True)
     info = command(port, HELLO, timeout=0.1, tries=int(wait / 0.1))
     version, slot = struct.unpack("<II", info)
     print(f"bootloader version {version}, free slot at {slot:#010x}", flush=True)
+
+    # The load address in the header says which slot an image was built for.
+    fits = [i for i in images if struct.unpack_from("<I", i, 8)[0] == slot + IMAGE_OFFSET]
+    if not fits:
+        raise ValueError("none of these images were built for that slot")
+    header, image = fits[0][:32], fits[0][32:]
 
     start = time.time()
     command(port, BEGIN, header, timeout=10)    # erasing takes a while
@@ -83,9 +89,8 @@ def send(port, packed, wait=15):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("port", help="for example COM5")
-    p.add_argument("image", help="file made by pack_image.py")
+    p.add_argument("images", nargs="+", help="files made by pack_image.py")
     a = p.parse_args()
-    with open(a.image, "rb") as f:
-        packed = f.read()
+    images = [open(name, "rb").read() for name in a.images]
     with serial.Serial(a.port, 115200) as port:
-        send(port, packed)
+        send(port, images)
