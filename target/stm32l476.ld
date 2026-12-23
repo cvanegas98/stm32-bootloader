@@ -26,6 +26,7 @@ SECTIONS
         . = ALIGN(4);
         _sdata = .;
         *(.data*)
+        *(.ramcode*)            /* functions that have to run from RAM */
         . = ALIGN(4);
         _edata = .;
     } > RAM AT > FLASH
