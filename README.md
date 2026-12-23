@@ -6,7 +6,7 @@ receives a new app over UART and only starts it if it was signed with my private
 **Status:** updates over UART work on a real Nucleo-L476RG, and it recovers from
 interrupted updates and rolls back from an app that freezes. It refuses apps
 that aren't signed with my key. Updates also work over Wi-Fi, through an ESP32 running
-FreeRTOS.
+FreeRTOS. Signed apps that are older than the good one are refused too.
 
 ## Folders
 
@@ -44,13 +44,16 @@ public key. The public key can't be used to sign, so it's fine that it's in this
   the app too.
 - The signature is checked before an update erases anything. The hash is checked once the
   app has arrived. Both are checked again every time before an app is started.
+- A signed app is still refused if its version is older than the good app's. Otherwise
+  someone could bring back an old version with a known problem. A new app only counts
+  once it has confirmed itself, so rolling back from a bad update still works.
 - The signature code is [Monocypher](https://monocypher.org), not mine. It adds about 11 KB.
 
 What this doesn't stop:
 
 - Someone with a debugger can replace the bootloader itself. The chip's read and write
   protection is not turned on.
-- An old app that was signed is still accepted, even if a newer one fixed a problem.
+- An erased chip has no good app to compare with, so it accepts any version I signed.
 
 ## Updates over Wi-Fi
 
@@ -115,7 +118,9 @@ python tools/send_image.py COM5 build/app_a.img build/app_b.img    # then press 
 ```
 
 `make -B VERSION=2` builds the app as version 2. Adding `FREEZE=1` makes an app that
-gets stuck after a second, to test the rollback.
+gets stuck after a second, to test the rollback. The version can't be lower than the good
+app's. To go back on purpose, erase the chip with `STM32_Programmer_CLI -c port=SWD -e all`
+and run `make flash` again.
 
 ## Tests
 
@@ -126,7 +131,7 @@ gets stuck after a second, to test the rollback.
 - `make test-send` runs the real `send_image.py` against a pretend board, on a clean
   line and on one that damages bytes (Linux only, runs on GitHub).
 - `tests/sign_test.py` tries to send the real board apps that are signed with another key, not
-  signed, or changed after signing. All of them must be refused.
+  signed, too old, or changed after signing. All of them must be refused.
 - `tests/tear_test.py` runs on the real board. It resets the chip in the middle of
   writing a boot record, to check that the right app is still picked. It needs its own
   build: `make -f tests/tear.mk flash-tear`. Run `make flash` afterwards to get the normal bootloader back.
@@ -134,6 +139,14 @@ gets stuck after a second, to test the rollback.
 ## Results on the board
 
 All on a Nucleo-L476RG, Dec 22 and 23, 2026.
+
+### Older versions
+
+| Test, with version 5 as the good app | Result |
+|---|---|
+| Send version 3, signed with my key | Refused, version 5 kept running |
+| Send version 6, which freezes | Froze on all 3 tries, then version 5 came back |
+| Send version 5 again | Accepted, so the failed version 6 didn't raise the limit |
 
 ### Over Wi-Fi
 
