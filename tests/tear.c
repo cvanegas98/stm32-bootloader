@@ -1,27 +1,31 @@
 // Only linked by tests/tear.mk. The normal bootloader has none of this.
 //
-// It resets the chip in the middle of the last header write, to leave half-written
+// It resets the chip in the middle of writing a boot record, to leave half-written
 // flash behind on purpose. Then it reports what the bootloader made of it.
 //
 // The linker's --wrap option sends calls to foo() here as __wrap_foo(). The
 // original is still there as __real_foo().
 #include <string.h>
 #include "stm32l476xx.h"
+#include "boot.h"
 #include "flash.h"
 #include "image.h"
 #include "memmap.h"
 #include "update.h"
 
 #define CMD_REPORT   0x20
+#define CMD_CONFIRM  0x21       // what the app in slot A would do
 #define TEAR_VERSION 9000       // image version 9000 + n: reset n us into the write
-#define LAST_WRITE   (SLOT_A + sizeof(struct image_header) - 8)
+
+// SRAM2 keeps its contents through a reset and startup.c doesn't clear it.
+// Remembers where the cut write was and what it should have been.
+struct note { uint32_t addr, low, high; };
+#define NOTE ((volatile struct note *)0x10000000)
 
 int __real_flash_write8(uint32_t addr, const uint8_t data[8]);
-int __real_flash_read_failed(void);
 uint32_t __real_update_byte(struct update *u, uint8_t byte, uint8_t *reply);
 
-static uint32_t saw_damage;     // the bootloader's image check hit the NMI
-static uint32_t would_start;    // the image check passed
+static uint32_t would_start;    // image the bootloader picked, 0 if none
 
 // Runs from RAM. The chip can't read code from a flash bank while writing to it,
 // so in flash this would only get to the reset after the write had finished.
@@ -48,41 +52,54 @@ static void write_and_reset(uint32_t addr, uint32_t low, uint32_t high, uint32_t
 
 int __wrap_flash_write8(uint32_t addr, const uint8_t data[8])
 {
+    static uint32_t slot;           // slot of the image that was just written
     uint32_t version, low, high;
 
-    memcpy(&version, flash_ptr(SLOT_A + 4), 4);
-    if (addr == LAST_WRITE && version >= TEAR_VERSION && version < TEAR_VERSION + 1000) {
+    if (addr >= SLOT_A)
+        slot = addr >= SLOT_B ? SLOT_B : SLOT_A;
+    if (addr < SLOT_A && addr % 16 == 8 && slot != 0) {     // second half of a record
+        memcpy(&version, flash_ptr(slot + 4), 4);
+        if (version < TEAR_VERSION || version >= TEAR_VERSION + 1000)
+            return __real_flash_write8(addr, data);
         memcpy(&low, data, 4);
         memcpy(&high, data + 4, 4);
+        NOTE->addr = addr;
+        NOTE->low = low;
+        NOTE->high = high;
         write_and_reset(addr, low, high, (version - TEAR_VERSION) * 16);    // 16 MHz
     }
     return __real_flash_write8(addr, data);
 }
 
-int __wrap_flash_read_failed(void)
-{
-    int failed = __real_flash_read_failed();
-    if (failed)
-        saw_damage = 1;
-    return failed;
-}
-
 // Don't really start the app, so the PC can still ask for a report.
 void __wrap_jump_to_image(uint32_t image)
 {
-    (void)image;
-    would_start = 1;
+    would_start = image;
 }
 
-// Adds one command: report what the check after the last reset found.
+// Adds two commands. The report says what is in flash where the write was cut,
+// what should be there, and which app the bootloader picked after the reset.
 uint32_t __wrap_update_byte(struct update *u, uint8_t byte, uint8_t *reply)
 {
     uint32_t len = __real_update_byte(u, byte, reply);
 
-    if (len > 0 && reply[1] == NAK && reply[4] == ERR_COMMAND && u->pkt.type == CMD_REPORT) {
-        uint32_t info[4] = { saw_damage, would_start };
-        memcpy(&info[2], flash_ptr(LAST_WRITE), 8);
-        __real_flash_read_failed();     // that read may hit the damage again
+    if (len == 0 || reply[1] != NAK || reply[4] != ERR_COMMAND)
+        return len;
+    if (u->pkt.type == CMD_CONFIRM && boot_confirm(SLOT_A) == 0) {
+        u->slot = boot_free_slot();
+        return packet_build(reply, ACK, 0, 0);
+    }
+    if (u->pkt.type == CMD_REPORT) {
+        uint32_t info[6] = { 0, would_start, 0, 0, NOTE->low, NOTE->high };
+        if (NOTE->addr >= RECORDS && NOTE->addr < SLOT_A) {
+            FLASH->ACR &= ~FLASH_ACR_DCEN;      // read the flash, not the cache
+            FLASH->ACR |= FLASH_ACR_DCRST;
+            flash_read_failed();
+            memcpy(&info[2], flash_ptr(NOTE->addr), 8);
+            info[0] = flash_read_failed();      // did that read cause the NMI?
+            FLASH->ACR &= ~FLASH_ACR_DCRST;
+            FLASH->ACR |= FLASH_ACR_DCEN;
+        }
         return packet_build(reply, ACK, info, sizeof(info));
     }
     return len;

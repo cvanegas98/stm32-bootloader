@@ -1,9 +1,8 @@
-# The normal bootloader plus tests/tear.c, which steps in on these four functions.
+# The normal bootloader plus tests/tear.c, which steps in on these three functions.
 # make -f tests/tear.mk flash-tear
 include Makefile
 
-TEAR_WRAP = -Wl,--wrap=flash_write8,--wrap=flash_read_failed \
-            -Wl,--wrap=update_byte,--wrap=jump_to_image
+TEAR_WRAP = -Wl,--wrap=flash_write8,--wrap=update_byte,--wrap=jump_to_image
 
 build/tear.elf: $(BOOT) tests/tear.c $(HEADERS) target/stm32l476.ld | build
 	$(ARM)gcc $(CFLAGS) $(BOOT) tests/tear.c $(LDFLAGS) $(TEAR_WRAP) -o $@ \
