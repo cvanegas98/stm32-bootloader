@@ -5,13 +5,15 @@ receives a new app over UART and only starts it if it was signed with my private
 
 **Status:** updates over UART work on a real Nucleo-L476RG, and it recovers from
 interrupted updates and rolls back from an app that freezes. It refuses apps
-that aren't signed with my key.
+that aren't signed with my key. Updates also work over Wi-Fi, through an ESP32 running
+FreeRTOS.
 
 ## Folders
 
 - `common/` CRC, packets, image header, update steps and boot records. Runs on the board and on a PC
 - `target/` startup code, linker script, UART and flash drivers
 - `bootloader/` main loop and the jump to the app
+- `esp32/bridge/` ESP32 program that passes an app from Wi-Fi to the bootloader
 - `app/` test app that blinks the LED and prints its version
 - `tools/` Python scripts to make a key, sign an app and send it
 - `tests/` PC tests with a fake flash
@@ -49,6 +51,46 @@ What this doesn't stop:
 - Someone with a debugger can replace the bootloader itself. The chip's read and write
   protection is not turned on.
 - An old app that was signed is still accepted, even if a newer one fixed a problem.
+
+## Updates over Wi-Fi
+
+The PC sends the signed app to an ESP32 over Wi-Fi, and the ESP32 sends it to the
+bootloader over UART. The bootloader still checks the signature itself, so the ESP32 and
+the Wi-Fi don't have to be trusted. The bootloader has no operating system, the ESP32 runs
+FreeRTOS:
+
+- One task talks to the PC, the other talks to the bootloader.
+- A queue carries the app between them in pieces of 256 bytes. When it's full, the Wi-Fi
+  task waits, so the app never has to fit in the ESP32's memory.
+- A second queue carries messages back to the PC.
+
+If the Wi-Fi stops halfway, the ESP32 resets the Nucleo and the old app runs again. If the
+ESP32 itself stops, the bootloader gives up after 10 seconds and does the same.
+
+| ESP32 | Nucleo | What |
+|---|---|---|
+| GPIO16 | D8 (PA9) | Nucleo to ESP32 |
+| GPIO17 | D2 (PA10) | ESP32 to Nucleo |
+| GPIO18 | RESET | Restarts the Nucleo into update mode |
+| GND | GND | Shared zero volts |
+
+Four wires go straight from the ESP32's pins to the Nucleo's Arduino sockets. Each board has
+its own power, and both use 3.3 V signals.
+
+![ESP32 and Nucleo connected with four wires](docs/wifi-setup.jpg)
+
+Red is GPIO16 to D8, white is GPIO17 to D2, yellow is RESET and green is GND.
+
+Setup: copy `esp32/bridge/secrets.example.h` to `secrets.h`, fill in the Wi-Fi name and
+password, and upload `bridge.ino` with the Arduino IDE. It prints its address.
+
+```
+python tools/wifi_send.py 192.168.1.50                                        # only check
+python tools/wifi_send.py 192.168.1.50 build/app_a.img build/app_b.img        # update
+```
+
+Anyone on the same Wi-Fi can restart the Nucleo this way, but they can't get their own app
+started.
 
 ## Setup on Windows
 
@@ -92,6 +134,16 @@ gets stuck after a second, to test the rollback.
 ## Results on the board
 
 All on a Nucleo-L476RG, Dec 22 and 23, 2026.
+
+### Over Wi-Fi
+
+| Test | Result |
+|---|---|
+| Good update, no button pressed | New app ran on trial, then confirmed itself |
+| Update to an app that freezes after 1 second | Froze on all 3 tries, then the old app came back. The PC was told |
+| PC stopped sending halfway through 200,000 bytes | Old app started on its own |
+| ESP32 unplugged halfway through 200,000 bytes | Old app started on its own |
+| 200,000 byte update right after those two | Worked, 26.9 s |
 
 ### Signed updates
 
@@ -154,4 +206,4 @@ These 41 were resets, not power cuts.
 
 ## Next
 
-Logic analyzer capture of an update, then updates over Wi-Fi from an ESP32.
+Logic analyzer capture of an update.
