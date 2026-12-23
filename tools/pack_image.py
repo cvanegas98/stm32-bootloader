@@ -26,9 +26,11 @@ if __name__ == "__main__":
     p.add_argument("out")
     p.add_argument("--version", type=int, required=True)
     p.add_argument("--slot", choices=SLOTS, default="a")
+    p.add_argument("--pad", type=int, default=0,
+                   help="add filler up to this many bytes, to test a slow update")
     a = p.parse_args()
     with open(a.bin, "rb") as f:
-        data = pack(f.read(), a.version, a.slot)
+        data = pack(f.read().ljust(a.pad, b"\x55"), a.version, a.slot)
     with open(a.out, "wb") as f:
         f.write(data)
     print(f"{a.out}: {len(data) - 32} byte image, version {a.version}, slot {a.slot}")

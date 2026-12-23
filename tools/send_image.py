@@ -62,16 +62,16 @@ def command(port, kind, data=b"", timeout=0.5, tries=5):
 def send(port, packed, wait=15):
     header, image = packed[:32], packed[32:]
 
-    print("waiting for the bootloader, press reset on the board...")
+    print("waiting for the bootloader, press reset on the board...", flush=True)
     info = command(port, HELLO, timeout=0.1, tries=int(wait / 0.1))
     version, slot = struct.unpack("<II", info)
-    print(f"bootloader version {version}, free slot at {slot:#010x}")
+    print(f"bootloader version {version}, free slot at {slot:#010x}", flush=True)
 
     start = time.time()
     command(port, BEGIN, header, timeout=10)    # erasing takes a while
     for offset in range(0, len(image), CHUNK):
         command(port, DATA, struct.pack("<I", offset) + image[offset:offset + CHUNK])
-        print(f"\r{min(offset + CHUNK, len(image))} / {len(image)} bytes", end="")
+        print(f"\r{min(offset + CHUNK, len(image))} / {len(image)} bytes", end="", flush=True)
     command(port, END, timeout=3)
     print(f"\ndone in {time.time() - start:.1f} s")
     try:
