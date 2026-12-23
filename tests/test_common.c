@@ -1,4 +1,5 @@
 // PC tests for everything in common/. Run with: make test
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "boot.h"
@@ -6,6 +7,7 @@
 #include "fake_flash.h"
 #include "image.h"
 #include "memmap.h"
+#include "monocypher-ed25519.h"
 #include "packet.h"
 #include "update.h"
 
@@ -18,11 +20,24 @@ static struct update up;
 static uint8_t image[5001];     // odd size on purpose
 static uint32_t image_size = sizeof(image);
 
+// Signs a header. The private key is 32 bytes with this value, and only 1
+// matches the public key in test_key.c.
+static void sign(struct image_header *h, uint8_t key_byte)
+{
+    uint8_t seed[32], private_key[64], pub[32];
+
+    memset(seed, key_byte, sizeof(seed));
+    crypto_ed25519_key_pair(private_key, pub, seed);
+    crypto_ed25519_sign(h->signature, private_key, (uint8_t *)h,
+                        offsetof(struct image_header, signature));
+    h->header_crc = crc32(0, (uint8_t *)h, sizeof(*h) - 4);
+}
+
 static struct image_header make_header(uint32_t size)
 {
-    struct image_header h = { IMAGE_MAGIC, 7, up.slot + IMAGE_OFFSET, size, 0, {0, 0}, 0 };
-    h.image_crc = crc32(0, image, image_size);
-    h.header_crc = crc32(0, (uint8_t *)&h, sizeof(h) - 4);
+    struct image_header h = { IMAGE_MAGIC, 7, up.slot + IMAGE_OFFSET, size, {0}, {0}, 0 };
+    crypto_sha512(h.hash, image, image_size);
+    sign(&h, 1);
     return h;
 }
 
@@ -120,7 +135,7 @@ static void test_bad_updates(void)
 
     CHECK(cmd(99, 0, 0) == ERR_COMMAND);
     CHECK(send_data(0, 8) == ERR_ORDER);                    // no BEGIN yet
-    CHECK(cmd(CMD_BEGIN, &h, 31) == ERR_HEADER);
+    CHECK(cmd(CMD_BEGIN, &h, sizeof(h) - 1) == ERR_HEADER);
     h.size++;                                               // damaged header
     CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == ERR_HEADER);
     h = make_header(IMAGE_MAX + 1);                         // too big
@@ -129,7 +144,7 @@ static void test_bad_updates(void)
     CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == ERR_HEADER);
     h = make_header(sizeof(image));                         // built for slot B
     h.load_addr = SLOT_B + IMAGE_OFFSET;
-    h.header_crc = crc32(0, (uint8_t *)&h, sizeof(h) - 4);
+    sign(&h, 1);
     CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == ERR_HEADER);
     CHECK(fake_flash_ops() == 0);                           // nothing touched
 
@@ -150,7 +165,7 @@ static void test_bad_updates(void)
     for (uint32_t at = 0; at < sizeof(image); at += 256)
         send_data(at, sizeof(image) - at < 256 ? sizeof(image) - at : 256);
     image[300] ^= 1;
-    CHECK(cmd(CMD_END, 0, 0) == ERR_CRC);
+    CHECK(cmd(CMD_END, 0, 0) == ERR_IMAGE);
     CHECK(!image_ok(SLOT_A));
 }
 
@@ -160,6 +175,58 @@ static uint32_t reset(void)
     fake_flash_power_on();
     update_init(&up, boot_free_slot());
     return boot_choose();
+}
+
+static void put_header(const struct image_header *h)
+{
+    uint8_t padded[152];        // flash is written 8 bytes at a time
+
+    memset(padded, 0xFF, sizeof(padded));
+    memcpy(padded, h, sizeof(*h));
+    flash_erase_page(up.slot);
+    for (uint32_t i = 0; i < sizeof(padded); i += 8)
+        flash_write8(up.slot + i, &padded[i]);
+}
+
+// Someone without the private key tries to get their app started.
+static void test_signatures(void)
+{
+    start();
+    struct image_header good = make_header(sizeof(image)), h;
+
+    // Change any bit of what is signed, and fix the CRC so it looks undamaged.
+    int accepted = 0;
+    for (uint32_t bit = 0; bit < offsetof(struct image_header, header_crc) * 8; bit++) {
+        h = good;
+        ((uint8_t *)&h)[bit / 8] ^= 1 << (bit % 8);
+        h.header_crc = crc32(0, (uint8_t *)&h, sizeof(h) - 4);
+        accepted += cmd(CMD_BEGIN, &h, sizeof(h)) == 0;
+    }
+    CHECK(accepted == 0);
+
+    h = good;
+    sign(&h, 2);                                            // somebody else's key
+    CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == ERR_SIGNATURE);
+    memset(h.signature, 0, sizeof(h.signature));            // no signature
+    h.header_crc = crc32(0, (uint8_t *)&h, sizeof(h) - 4);
+    CHECK(cmd(CMD_BEGIN, &h, sizeof(h)) == ERR_SIGNATURE);
+    CHECK(fake_flash_ops() == 0);                           // nothing was erased
+
+    // Written straight into flash with a programmer, going around the update.
+    h = good;
+    sign(&h, 2);
+    CHECK(full_update() == 0 && image_ok(SLOT_A));
+    put_header(&good);
+    CHECK(image_ok(SLOT_A));
+    put_header(&h);
+    CHECK(!image_ok(SLOT_A));
+    CHECK(reset() == 0);
+
+    // The real signed header, but part of the app was changed in flash.
+    put_header(&good);
+    CHECK(image_ok(SLOT_A));
+    flash_erase_page(SLOT_A + IMAGE_OFFSET);
+    CHECK(!image_ok(SLOT_A));
 }
 
 // Get to a normal state: a confirmed app in slot A, slot B free.
@@ -298,6 +365,7 @@ int main(void)
     test_packets();
     test_good_update();
     test_bad_updates();
+    test_signatures();
     test_rollback();
     test_weak_confirm();
     test_power_cuts(0);

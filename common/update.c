@@ -1,7 +1,6 @@
 #include <string.h>
 #include "update.h"
 #include "boot.h"
-#include "crc32.h"
 #include "flash.h"
 #include "memmap.h"
 
@@ -39,6 +38,8 @@ static int do_begin(struct update *u)
     memcpy(&h, u->pkt.data, sizeof(h));
     if (!header_ok(&h, u->slot))
         return ERR_HEADER;
+    if (!signature_ok(&h))              // refused before anything is erased
+        return ERR_SIGNATURE;
 
     u->active = 0;
     u->done = 0;
@@ -91,15 +92,13 @@ static int do_end(struct update *u)
         return ERR_ORDER;
 
     u->active = 0;
-    if (crc32(0, flash_ptr(u->slot + IMAGE_OFFSET), u->header.size) != u->header.image_crc)
-        return ERR_CRC;
+    if (!hash_ok(&u->header, u->slot))
+        return ERR_IMAGE;
 
     // Header goes last. This is the moment the new image becomes valid.
     // It only gets started after the record behind it is written too.
     if (write_and_check(u->slot, (const uint8_t *)&u->header, sizeof(u->header)) != 0)
         return ERR_FLASH;
-    if (!image_ok(u->slot))
-        return ERR_CRC;
     if (boot_new_image(u->slot) != 0)
         return ERR_FLASH;
     u->done = 1;

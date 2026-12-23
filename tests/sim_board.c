@@ -61,6 +61,6 @@ int main(int argc, char **argv)
     if (slot == 0)
         return 1;
     __builtin_memcpy(&h, flash_ptr(slot), sizeof(h));
-    printf("starts %s %u %08x\n", slot == SLOT_A ? "a" : "b", h.size, h.image_crc);
+    printf("starts %s %u %02x%02x\n", slot == SLOT_A ? "a" : "b", h.size, h.hash[0], h.hash[1]);
     return 0;
 }

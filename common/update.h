@@ -5,7 +5,7 @@
 #include "image.h"
 #include "packet.h"
 
-#define BOOTLOADER_VERSION 2
+#define BOOTLOADER_VERSION 3
 
 // Commands from the PC
 enum { CMD_HELLO = 1, CMD_BEGIN, CMD_DATA, CMD_END, CMD_BOOT };
@@ -14,7 +14,8 @@ enum { CMD_HELLO = 1, CMD_BEGIN, CMD_DATA, CMD_END, CMD_BOOT };
 enum { ACK = 0x10, NAK = 0x11 };
 
 // Reason byte inside a NAK
-enum { ERR_PACKET = 1, ERR_HEADER, ERR_ORDER, ERR_FLASH, ERR_CRC, ERR_COMMAND };
+enum { ERR_PACKET = 1, ERR_HEADER, ERR_ORDER, ERR_FLASH, ERR_IMAGE, ERR_COMMAND,
+       ERR_SIGNATURE };
 
 struct update {
     struct packet_reader reader;

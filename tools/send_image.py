@@ -11,12 +11,14 @@ import zlib
 
 import serial   # pip install pyserial
 
+from pack_image import HEADER_SIZE, IMAGE_OFFSET
+
 HELLO, BEGIN, DATA, END, BOOT = 1, 2, 3, 4, 5
 ACK, NAK = 0x10, 0x11
 ERRORS = {1: "damaged packet", 2: "bad header or wrong slot", 3: "out of order",
-          4: "flash error", 5: "image CRC does not match", 6: "unknown command"}
+          4: "flash error", 5: "image does not match its header", 6: "unknown command",
+          7: "not signed with the right key"}
 CHUNK = 256
-IMAGE_OFFSET = 0x800
 
 
 def build(kind, data=b""):
@@ -71,14 +73,14 @@ def send(port, images, wait=15):
     fits = [i for i in images if struct.unpack_from("<I", i, 8)[0] == slot + IMAGE_OFFSET]
     if not fits:
         raise ValueError("none of these images were built for that slot")
-    header, image = fits[0][:32], fits[0][32:]
+    header, image = fits[0][:HEADER_SIZE], fits[0][HEADER_SIZE:]
 
     start = time.time()
-    command(port, BEGIN, header, timeout=10)    # erasing takes a while
+    command(port, BEGIN, header, timeout=10)    # signature check and erase
     for offset in range(0, len(image), CHUNK):
         command(port, DATA, struct.pack("<I", offset) + image[offset:offset + CHUNK])
         print(f"\r{min(offset + CHUNK, len(image))} / {len(image)} bytes", end="", flush=True)
-    command(port, END, timeout=3)
+    command(port, END, timeout=10)
     print(f"\ndone in {time.time() - start:.1f} s")
     try:
         command(port, BOOT, tries=1)

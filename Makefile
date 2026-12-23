@@ -13,7 +13,7 @@ CFLAGS  = -mcpu=cortex-m4 -mthumb -Os -g -std=c11 -Wall -Wextra \
           -ffunction-sections -fdata-sections -Icommon -Itarget -isystem vendor
 LDFLAGS = -nostartfiles --specs=nano.specs -Wl,--gc-sections -T target/stm32l476.ld
 
-COMMON  = $(wildcard common/*.c)
+COMMON  = $(wildcard common/*.c) vendor/monocypher.c vendor/monocypher-ed25519.c
 HEADERS = $(wildcard common/*.h target/*.h tests/*.h)
 BOOT    = $(wildcard bootloader/*.c) $(COMMON) target/startup.c target/uart.c target/flash.c
 APP     = app/main.c $(COMMON) target/startup.c target/uart.c target/flash.c
@@ -42,15 +42,16 @@ build/%.bin: build/%.elf
 build/app_%.img: build/app_%.bin tools/pack_image.py
 	$(PYTHON) tools/pack_image.py $< $@ --version $(VERSION) --slot $*
 
+TESTS     = tests/fake_flash.c tests/test_key.c
+TESTFLAGS = -std=c11 -O2 -g -Wall -Wextra -Icommon -Itests -isystem vendor
+
 test: | build
-	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Icommon -Itests $(COMMON) \
-	    tests/fake_flash.c tests/test_common.c -o build/test_common
+	$(HOSTCC) $(TESTFLAGS) $(COMMON) $(TESTS) tests/test_common.c -o build/test_common
 	./build/test_common
 
 # Linux only, it needs a fake serial port. GitHub runs it.
 test-send: | build
-	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Icommon -Itests $(COMMON) \
-	    tests/fake_flash.c tests/sim_board.c -o build/sim_board
+	$(HOSTCC) $(TESTFLAGS) $(COMMON) $(TESTS) tests/sim_board.c -o build/sim_board
 	$(PYTHON) tests/test_send.py
 
 flash: build/bootloader.bin

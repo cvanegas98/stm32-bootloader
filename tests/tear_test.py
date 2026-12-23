@@ -13,7 +13,7 @@ import time
 import serial
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
-from pack_image import pack
+from pack_image import HEADER_SIZE, load_key, pack
 from send_image import BEGIN, BOOT, CHUNK, DATA, END, HELLO, build, command
 
 REPORT, CONFIRM = 0x20, 0x21
@@ -22,9 +22,9 @@ APP_A, APP_B = 0x08010800, 0x08090800
 
 def send_all_but_end(port, packed):
     command(port, HELLO)
-    command(port, BEGIN, packed[:32], timeout=10)
-    for i in range(32, len(packed), CHUNK):
-        command(port, DATA, struct.pack("<I", i - 32) + packed[i:i + CHUNK])
+    command(port, BEGIN, packed[:HEADER_SIZE], timeout=10)
+    for i in range(HEADER_SIZE, len(packed), CHUNK):
+        command(port, DATA, struct.pack("<I", i - HEADER_SIZE) + packed[i:i + CHUNK])
 
 
 def report(port):
@@ -36,7 +36,7 @@ def report(port):
 
 def normal_update(port, packed):
     send_all_but_end(port, packed)
-    command(port, END, timeout=3)
+    command(port, END, timeout=10)
     port.write(build(BOOT))
     return report(port)[1]
 
@@ -45,17 +45,18 @@ def run(port, last, step):
     counts = {"not started": 0, "half-written": 0, "ecc error": 0, "finished": 0}
     bad = 0
     image = random.Random(1).randbytes(512)
+    key = load_key()
 
     # Start with a working app in slot A, so every new image goes to slot B.
     slot = struct.unpack("<II", command(port, HELLO))[1]
     if slot == APP_A - 0x800:
-        if normal_update(port, pack(image, 1, "a")) != APP_A:
+        if normal_update(port, pack(image, 1, "a", key)) != APP_A:
             print("FAIL: could not put an app in slot A")
             return False
         command(port, CONFIRM)
 
     for us in range(0, last + 1, step):
-        send_all_but_end(port, pack(image, 9000 + us, "b"))
+        send_all_but_end(port, pack(image, 9000 + us, "b", key))
         port.write(build(END))      # resets while recording "try slot B"
         ecc, picked, found, wanted = report(port)
 
@@ -77,7 +78,7 @@ def run(port, last, step):
               flush=True)
 
     # After all that damage, a normal update has to work.
-    recovered = normal_update(port, pack(image, 1, "b")) == APP_B
+    recovered = normal_update(port, pack(image, 1, "b", key)) == APP_B
 
     print()
     print(", ".join(f"{name}: {n}" for name, n in counts.items()))
